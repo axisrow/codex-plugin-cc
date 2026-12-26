@@ -98,7 +98,13 @@ export function detectDefaultBranch(cwd) {
     const remoteHead = symbolic.stdout.trim();
     if (remoteHead.startsWith("refs/remotes/origin/") && refExists(remoteHead)) {
       const candidate = remoteHead.slice("refs/remotes/origin/".length);
-      return refExists(`refs/heads/${candidate}`) ? candidate : `origin/${candidate}`;
+      if (refExists(`refs/heads/${candidate}`)) {
+        return candidate;
+      }
+      // A local branch named origin/<candidate> can shadow the remote-tracking ref.
+      const short = `origin/${candidate}`;
+      const resolved = git(cwd, ["rev-parse", "--symbolic-full-name", "--verify", short]);
+      return resolved.status === 0 && resolved.stdout.trim() === remoteHead ? short : remoteHead;
     }
   }
 
