@@ -161,6 +161,7 @@ Ask Codex to redesign the database connection to be more resilient.
 **Notes:**
 
 - if you do not pass `--model` or `--effort`, Codex chooses its own defaults.
+- `--effort default` and `--effort auto` are equivalent to omitting `--effort`.
 - if you say `spark`, the plugin maps that to `gpt-5.3-codex-spark`
 - reasoning efforts are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`; the current Codex model catalog is used to reject unsupported combinations such as `gpt-5.6-luna` with `ultra`
 - model names are otherwise passed through, so custom providers and newly released models are not blocked by a plugin allowlist

@@ -1301,6 +1301,31 @@ test("review rejects an unsupported explicit selection before creating a thread"
   assert.equal(JSON.parse(fs.readFileSync(statePath, "utf8")).threads.length, 0);
 });
 
+test("adversarial-review treats default and auto as omitted effort and rejects unknown values", () => {
+  const repo = makeTempDir();
+  const binDir = makeTempDir();
+  installFakeCodex(binDir);
+  initGitRepo(repo);
+  fs.writeFileSync(path.join(repo, "README.md"), "hello\n");
+
+  const review = (...flags) => run("node", [SCRIPT, "adversarial-review", "--json", ...flags, "test"], {
+    cwd: repo,
+    env: buildEnv(binDir)
+  });
+  for (const flags of [[], ["--effort", "default"], ["--effort", " AUTO "]]) {
+    const result = review(...flags);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /effort=default/);
+    const state = JSON.parse(fs.readFileSync(path.join(binDir, "fake-codex-state.json"), "utf8"));
+    assert.equal(state.lastThreadStart.effort, null);
+    assert.equal(state.lastTurnStart.effort, null);
+  }
+
+  const invalid = review("--effort", "bogus");
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /Unsupported reasoning effort "bogus"/);
+});
+
 test("review and adversarial-review consume model and effort flags instead of leaking them into focus text", () => {
   const repo = makeTempDir();
   const binDir = makeTempDir();

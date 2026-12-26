@@ -33,6 +33,7 @@ Command selection:
 - `--resume`: always use `task --resume-last`, even if the request text is ambiguous.
 - `--fresh`: always use a fresh `task` run, even if the request sounds like a follow-up.
 - `--effort`: accepted values are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`.
+- `--effort default` and `--effort auto` are equivalent to omitting `--effort`.
 - The runtime checks known OpenAI models against the current Codex model catalog. For example, `gpt-5.6-luna` supports up to `max`, while `gpt-5.6-sol` and `gpt-5.6-terra` also support `ultra` in Codex 0.144.x.
 - `task --resume-last`: internal helper for "keep going", "resume", "apply the top fix", or "dig deeper" after a previous rescue run.
 
