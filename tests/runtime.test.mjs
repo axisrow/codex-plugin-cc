@@ -2,11 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { buildEnv, installFakeCodex } from "./fake-codex-fixture.mjs";
-import { initGitRepo, makeTempDir, run } from "./helpers.mjs";
+import { initGitRepo, makeTempDir, run, writeExecutable } from "./helpers.mjs";
 import { loadBrokerSession } from "../plugins/codex/scripts/lib/broker-lifecycle.mjs";
 import {
   resolveCancelableJob,
@@ -3739,7 +3739,7 @@ test("adversarial review with stalled turn/start times out via --turn-timeout-ms
   assert.equal(storedJob.status, "failed", "job must be marked failed");
 });
 
-function runBackgroundAdversarialReview(behavior, ceilingMs, env = {}) {
+function backgroundReviewFixture(behavior = "adversarial-fenced") {
   const repo = makeTempDir();
   const binDir = makeTempDir();
   installFakeCodex(binDir, behavior);
@@ -3749,11 +3749,17 @@ function runBackgroundAdversarialReview(behavior, ceilingMs, env = {}) {
   fs.writeFileSync(path.join(repo, "README.md"), "hello\n");
   run("git", ["add", "README.md"], { cwd: repo });
   run("git", ["commit", "-m", "change"], { cwd: repo });
-  const result = run("node", [SCRIPT, "adversarial-review", "--background", "--json", "--base", base, "Check correctness"], {
-    cwd: repo,
-    env: { ...buildEnv(binDir), ...env, CODEX_TURN_HARD_CEILING_MS: String(ceilingMs) }
+  const args = [SCRIPT, "adversarial-review", "--background", "--json"];
+  return { cwd: repo, bin: binDir, base, args, env: buildEnv(binDir) };
+}
+
+function runBackgroundAdversarialReview(behavior, ceilingMs, overrides = {}) {
+  const { cwd, bin, base, args, env } = backgroundReviewFixture(behavior);
+  const result = run("node", [...args, "--base", base, "Check correctness"], {
+    cwd,
+    env: { ...env, ...overrides, CODEX_TURN_HARD_CEILING_MS: String(ceilingMs) }
   });
-  return { result, job: readPersistedJob(repo), binDir };
+  return { result, job: readPersistedJob(cwd), binDir: bin };
 }
 
 test("background adversarial review parses fenced JSON and preserves the original message", () => {
@@ -3836,4 +3842,62 @@ test("background guard stays armed after initialize timeout if SIGTERM is ignore
   assert.equal(state.receivedTerm, true);
   assert.equal(isProcessAlive(state.directPid), false);
   assert.match(result.stderr, /hard wall-clock ceiling/i);
+});
+
+test("background review bounds Git during initial target selection", { skip: process.platform === "win32" }, () => {
+  const { cwd, bin, base, args, env } = backgroundReviewFixture();
+  writeExecutable(path.join(bin, "git"), `#!/bin/sh
+if [ "$1" = ls-files ] && [ ! -e "$0.started" ]; then
+  touch "$0.started"
+  exec sleep 3
+fi
+PATH="\${PATH#*:}" exec git "$@"
+`);
+  env.CODEX_TURN_HARD_CEILING_MS = "1000";
+  const result = run("node", [...args, "--base", base], { cwd, env });
+  assert.ok(fs.existsSync(path.join(bin, "git.started")));
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /hard wall-clock ceiling during git/i);
+  assert.ok(!fs.existsSync(path.join(bin, "fake-codex-state.json")));
+});
+
+test("background review counts initial Git time against the default 45 minutes", () => {
+  const { cwd, bin, base, args, env } = backgroundReviewFixture();
+  const clock = path.join(bin, "clock.cjs");
+  fs.writeFileSync(clock, `
+    const child = require("node:child_process");
+    const original = child.spawnSync;
+    const now = performance.now.bind(performance);
+    let offset = 0;
+    performance.now = () => now() + offset;
+    child.spawnSync = (command, args, options) => {
+      const result = original(command, args, options);
+      if (command === "git" && args[0] === "ls-files" && !offset) {
+        offset = 45 * 60 * 1000 + 1;
+      }
+      return result;
+    };
+    require("node:module").syncBuiltinESMExports();
+  `);
+  delete env.CODEX_TURN_HARD_CEILING_MS;
+  const result = run("node", ["--require", clock, ...args, "--base", base], { cwd, env });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /hard wall-clock ceiling/i);
+  assert.ok(!fs.existsSync(path.join(bin, "fake-codex-state.json")));
+});
+
+test("background review skips an untracked symlink to a blocking FIFO", { skip: process.platform === "win32" }, () => {
+  const { cwd, bin, args, env } = backgroundReviewFixture();
+  const fifo = path.join(bin, "fifo");
+  assert.equal(run("mkfifo", [fifo]).status, 0);
+  fs.symlinkSync(fifo, path.join(cwd, "untracked"));
+  env.CODEX_TURN_HARD_CEILING_MS = "5000";
+  const result = spawnSync(process.execPath, [...args, "--scope", "working-tree"], {
+    cwd, env, timeout: 12000, killSignal: "SIGKILL", encoding: "utf8"
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).result.verdict, "approve");
+  const state = JSON.parse(fs.readFileSync(path.join(bin, "fake-codex-state.json"), "utf8"));
+  assert.match(state.lastTurnStart.prompt, /skipped: symlink/);
 });
