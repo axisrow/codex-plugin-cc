@@ -6,6 +6,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import { stopSpawnedAppServers } from "./lib/app-server.mjs";
 import { parseArgs, splitRawArgumentString } from "./lib/args.mjs";
 import {
   findLatestTaskThread,
@@ -778,15 +779,17 @@ function requireTaskRequest(prompt, resumeLast) {
 async function runBackgroundReview(job, logFile, budgetMs, run) {
   // Allow captureTurn to interrupt a live turn (5s) before forcing this
   // one-shot CLI to exit if setup or transport teardown is still stuck.
-  const guard = setTimeout(() => {
+  const guard = setTimeout(async () => {
     const message = `Background review exceeded the ${budgetMs}ms hard wall-clock ceiling.`;
     try {
+      // Reserve the last second of the cleanup window for OS child exit.
+      await Promise.race([stopSpawnedAppServers(), new Promise((resolve) => setTimeout(resolve, 1000))]);
       markWorkerJobDead(job.workspaceRoot, job.id, logFile, message);
       fs.writeSync(2, message + "\n");
     } finally {
       process.exit(1);
     }
-  }, budgetMs + 6000);
+  }, budgetMs + 5000);
   try {
     return await withCommandDeadline(budgetMs, run);
   } finally {

@@ -13,6 +13,7 @@ import {
   settleCancellationAfterTermination
 } from "../plugins/codex/scripts/lib/job-control.mjs";
 import { resolveStateDir, upsertJob, writeJobFile } from "../plugins/codex/scripts/lib/state.mjs";
+import { isProcessAlive } from "../plugins/codex/scripts/lib/process.mjs";
 import { runTrackedJob } from "../plugins/codex/scripts/lib/tracked-jobs.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -3738,7 +3739,7 @@ test("adversarial review with stalled turn/start times out via --turn-timeout-ms
   assert.equal(storedJob.status, "failed", "job must be marked failed");
 });
 
-function runBackgroundAdversarialReview(behavior, ceilingMs) {
+function runBackgroundAdversarialReview(behavior, ceilingMs, env = {}) {
   const repo = makeTempDir();
   const binDir = makeTempDir();
   installFakeCodex(binDir, behavior);
@@ -3750,7 +3751,7 @@ function runBackgroundAdversarialReview(behavior, ceilingMs) {
   run("git", ["commit", "-m", "change"], { cwd: repo });
   const result = run("node", [SCRIPT, "adversarial-review", "--background", "--json", "--base", base, "Check correctness"], {
     cwd: repo,
-    env: { ...buildEnv(binDir), CODEX_TURN_HARD_CEILING_MS: String(ceilingMs) }
+    env: { ...buildEnv(binDir), ...env, CODEX_TURN_HARD_CEILING_MS: String(ceilingMs) }
   });
   return { result, job: readPersistedJob(repo), binDir };
 }
@@ -3775,9 +3776,31 @@ for (const behavior of ["slow-version", "slow-thread-start", "long-progress-hits
     assert.equal(job.status, "failed");
     assert.equal(job.pid, null);
     assert.match(job.errorMessage, /hard wall-clock ceiling/i);
+    if (behavior === "slow-thread-start") {
+      const broker = loadBrokerSession(job.workspaceRoot);
+      if (broker) assert.ok(isProcessAlive(broker.pid), "guard killed the shared broker");
+    }
     if (behavior === "long-progress-hits-wall-clock-ceiling") {
       const state = JSON.parse(fs.readFileSync(path.join(binDir, "fake-codex-state.json"), "utf8"));
       assert.ok(state.lastInterrupt);
     }
   });
 }
+
+test("background review guard reaps the direct server during a stalled handshake", () => {
+  const { result, job, binDir } = runBackgroundAdversarialReview("stalled-initialize-keepalive", 1500, {
+    CODEX_COMPANION_APP_SERVER_ENDPOINT: `unix:${path.join(makeTempDir(), "missing.sock")}`,
+    CODEX_COMPANION_SPAWNED_INITIALIZE_TIMEOUT_MS: "20000"
+  });
+  const { directPid } = JSON.parse(fs.readFileSync(path.join(binDir, "fake-codex-state.json"), "utf8"));
+  assert.ok(Number.isInteger(directPid) && directPid > 0);
+  try {
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /hard wall-clock ceiling/i);
+    assert.equal(job.status, "failed");
+    assert.equal(isProcessAlive(directPid), false, "direct server survived CLI exit");
+    assert.match(job.errorMessage, /hard wall-clock ceiling/i);
+  } finally {
+    if (isProcessAlive(directPid)) process.kill(directPid, "SIGKILL");
+  }
+});

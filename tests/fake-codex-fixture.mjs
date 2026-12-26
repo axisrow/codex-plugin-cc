@@ -330,6 +330,13 @@ rl.on("line", (line) => {
   try {
     switch (message.method) {
       case "initialize":
+        if (BEHAVIOR === "stalled-initialize-keepalive") {
+          // Simulate a direct server that keeps running after stdin closes.
+          state.directPid = process.pid;
+          saveState(state);
+          setTimeout(() => process.exit(1), 30000);
+          break;
+        }
         if (BEHAVIOR === "stalled-initialize") {
           // Never respond — simulates a spawned app-server that is alive (stdin
           // open) but wedged on initialize. SpawnedCodexAppServerClient.initialize()

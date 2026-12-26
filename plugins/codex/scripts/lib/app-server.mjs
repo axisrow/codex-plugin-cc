@@ -267,6 +267,19 @@ class AppServerClientBase {
   }
 }
 
+// Only direct children of this process belong to the CLI. A broker connection
+// has no entry here, even when the broker was started by this invocation.
+const spawnedClients = new Set();
+
+export async function stopSpawnedAppServers() {
+  await Promise.all([...spawnedClients].map((client) => {
+    // exitPromise can resolve on protocol failure before the OS reaps the child.
+    const exited = new Promise((resolve) => client.proc.once("exit", resolve));
+    client.killChildNow(true);
+    return exited;
+  }));
+}
+
 class SpawnedCodexAppServerClient extends AppServerClientBase {
   constructor(cwd, options = {}) {
     super(cwd, options);
@@ -282,6 +295,8 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
       windowsHide: true
     });
 
+    if (this.proc.pid) spawnedClients.add(this);
+
     this.proc.stdout.setEncoding("utf8");
     this.proc.stderr.setEncoding("utf8");
 
@@ -294,6 +309,7 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
     });
 
     this.proc.on("exit", (code, signal) => {
+      spawnedClients.delete(this);
       const stderr = this.stderr.trim();
       const detail =
         code === 0
@@ -338,17 +354,17 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
 
   // Best-effort synchronous kill of the spawned child. On Windows with
   // shell:true the direct child is cmd.exe, so terminateProcessTree takes the
-  // whole tree (grandchild node included); elsewhere SIGTERM suffices. Shared
-  // by initialize()'s handshake-failure path and close()'s deferred kill.
-  killChildNow() {
-    if (!(this.proc && !this.proc.killed && this.proc.exitCode === null)) {
+  // whole tree (grandchild node included). Only the final CLI guard escalates
+  // to SIGKILL, including when an earlier SIGTERM was ignored.
+  killChildNow(force = false) {
+    if (!this.proc || (!force && this.proc.killed) || this.proc.exitCode !== null || this.proc.signalCode !== null) {
       return;
     }
     try {
       if (process.platform === "win32") {
         terminateProcessTree(this.proc.pid);
       } else {
-        this.proc.kill("SIGTERM");
+        this.proc.kill(force ? "SIGKILL" : "SIGTERM");
       }
     } catch {
       // Best-effort cleanup — swallow to avoid crashing the host during shutdown.
