@@ -3804,3 +3804,36 @@ test("background review guard reaps the direct server during a stalled handshake
     if (isProcessAlive(directPid)) process.kill(directPid, "SIGKILL");
   }
 });
+
+test("background guard reaps a forwarding wrapper and its server", { skip: process.platform === "win32" }, () => {
+  const { result, job, binDir } = runBackgroundAdversarialReview("wrapped-initialize", 1500, {
+    CODEX_COMPANION_APP_SERVER_ENDPOINT: `unix:${path.join(makeTempDir(), "missing.sock")}`,
+    CODEX_COMPANION_SPAWNED_INITIALIZE_TIMEOUT_MS: "10000"
+  });
+  const { directPid, wrapperPid } = JSON.parse(fs.readFileSync(path.join(binDir, "fake-codex-state.json"), "utf8"));
+  assert.ok(wrapperPid > 0 && directPid > 0);
+  try {
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(job.status, "failed");
+    assert.match(job.errorMessage, /hard wall-clock ceiling/i);
+    assert.equal(isProcessAlive(wrapperPid), false, "wrapper survived CLI exit");
+    assert.equal(isProcessAlive(directPid), false, "wrapped server survived CLI exit");
+  } finally {
+    for (const pid of [directPid, wrapperPid]) {
+      if (isProcessAlive(pid)) process.kill(pid, "SIGKILL");
+    }
+  }
+});
+
+test("background guard stays armed after initialize timeout if SIGTERM is ignored", { skip: process.platform === "win32" }, () => {
+  const { result, job, binDir } = runBackgroundAdversarialReview("ignore-term-initialize", 6500, {
+    CODEX_COMPANION_APP_SERVER_ENDPOINT: `unix:${path.join(makeTempDir(), "missing.sock")}`,
+    CODEX_COMPANION_SPAWNED_INITIALIZE_TIMEOUT_MS: "10000"
+  });
+  const state = JSON.parse(fs.readFileSync(path.join(binDir, "fake-codex-state.json"), "utf8"));
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(job.status, "failed");
+  assert.equal(state.receivedTerm, true);
+  assert.equal(isProcessAlive(state.directPid), false);
+  assert.match(result.stderr, /hard wall-clock ceiling/i);
+});

@@ -306,6 +306,14 @@ if (args[0] === "login") {
 if (args[0] !== "app-server") {
   process.exit(1);
 }
+if (BEHAVIOR === "wrapped-initialize" && !args.includes("--wrapped")) {
+  const child = require("node:child_process").spawn(process.execPath, [...process.argv.slice(1), "--wrapped"], {
+    stdio: "inherit"
+  });
+  process.on("SIGTERM", () => child.kill("SIGTERM"));
+  child.on("exit", () => process.exit(0));
+  return;
+}
 const bootState = loadState();
 bootState.appServerStarts = (bootState.appServerStarts || 0) + 1;
 bootState.lastAppServerSpawnArgs = args;
@@ -330,11 +338,18 @@ rl.on("line", (line) => {
   try {
     switch (message.method) {
       case "initialize":
-        if (BEHAVIOR === "stalled-initialize-keepalive") {
+        if (["stalled-initialize-keepalive", "wrapped-initialize", "ignore-term-initialize"].includes(BEHAVIOR)) {
           // Simulate a direct server that keeps running after stdin closes.
           state.directPid = process.pid;
+          if (BEHAVIOR === "wrapped-initialize") state.wrapperPid = process.ppid;
+          if (BEHAVIOR === "ignore-term-initialize") {
+            process.on("SIGTERM", () => {
+              state.receivedTerm = true;
+              saveState(state);
+            });
+          }
           saveState(state);
-          setTimeout(() => process.exit(1), 30000);
+          setTimeout(() => process.exit(1), BEHAVIOR === "ignore-term-initialize" ? 16000 : 30000);
           break;
         }
         if (BEHAVIOR === "stalled-initialize") {

@@ -783,7 +783,10 @@ async function runBackgroundReview(job, logFile, budgetMs, run) {
     const message = `Background review exceeded the ${budgetMs}ms hard wall-clock ceiling.`;
     try {
       // Reserve the last second of the cleanup window for OS child exit.
-      await Promise.race([stopSpawnedAppServers(), new Promise((resolve) => setTimeout(resolve, 1000))]);
+      await Promise.race([
+        stopSpawnedAppServers(new Error(message)),
+        new Promise((resolve) => setTimeout(resolve, 1000))
+      ]);
       markWorkerJobDead(job.workspaceRoot, job.id, logFile, message);
       fs.writeSync(2, message + "\n");
     } finally {
@@ -793,7 +796,9 @@ async function runBackgroundReview(job, logFile, budgetMs, run) {
   try {
     return await withCommandDeadline(budgetMs, run);
   } finally {
-    clearTimeout(guard);
+    // A rejected handshake can leave a child holding the event loop open.
+    // Keep the guard armed without delaying a clean process exit.
+    guard.unref();
   }
 }
 
