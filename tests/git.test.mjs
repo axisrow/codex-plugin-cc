@@ -65,10 +65,11 @@ test("auto review uses a verified origin/HEAD even without a matching local bran
 
 for (const candidate of ["stable", "main", "master", "trunk"]) {
   const stale = candidate !== "stable";
-  test(`auto review retains the diff when a local branch shadows origin/${candidate}`, () => {
+  const remote = `refs/remotes/origin/${candidate}`;
+
+  function createFeatureRepo() {
     const cwd = makeTempDir();
     initGitRepo(cwd);
-    const remote = `refs/remotes/origin/${candidate}`;
     run("git", ["commit", "--allow-empty", "-m", "base"], { cwd });
     if (stale) {
       run("git", ["branch", "-m", "gone"], { cwd });
@@ -79,11 +80,26 @@ for (const candidate of ["stable", "main", "master", "trunk"]) {
     fs.writeFileSync(path.join(cwd, "app.js"), "const feature = true;\n");
     run("git", ["add", "app.js"], { cwd });
     run("git", ["commit", "-m", "feature"], { cwd });
+    return cwd;
+  }
+
+  test(`auto review retains the diff when a local branch shadows origin/${candidate}`, () => {
+    const cwd = createFeatureRepo();
     run("git", ["branch", `origin/${candidate}`, "HEAD"], { cwd });
 
     const target = resolveReviewTarget(cwd);
     assert.match(collectReviewContext(cwd, target).content, /const feature = true/);
     assert.equal(target.baseRef, remote);
+  });
+
+  test(`auto review retains the diff when a tag shadows the local ${candidate} branch`, () => {
+    const cwd = createFeatureRepo();
+    run("git", ["branch", candidate, remote], { cwd });
+    run("git", ["tag", candidate, "HEAD"], { cwd });
+
+    const target = resolveReviewTarget(cwd);
+    assert.match(collectReviewContext(cwd, target).content, /const feature = true/);
+    assert.equal(target.baseRef, `refs/heads/${candidate}`);
   });
 }
 

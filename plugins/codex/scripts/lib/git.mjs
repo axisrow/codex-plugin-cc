@@ -91,35 +91,31 @@ export function getRepoRoot(cwd) {
   return gitChecked(cwd, ["rev-parse", "--show-toplevel"]).stdout.trim();
 }
 
-function remoteReviewBase(cwd, remoteRef) {
-  // A local branch named origin/<candidate> can shadow the remote-tracking ref.
-  const short = remoteRef.slice("refs/remotes/".length);
-  const resolved = git(cwd, ["rev-parse", "--symbolic-full-name", "--verify", short]);
-  return resolved.status === 0 && resolved.stdout.trim() === remoteRef ? short : remoteRef;
+function reviewBaseRef(cwd, fullRef, short) {
+  // A tag or another branch can shadow the verified ref's short name.
+  const resolved = git(cwd, ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", short]);
+  return resolved.status === 0 && resolved.stdout.trim() === fullRef ? short : fullRef;
 }
 
 export function detectDefaultBranch(cwd) {
   const refExists = (ref) => git(cwd, ["show-ref", "--verify", "--quiet", ref]).status === 0;
+  const candidates = ["main", "master", "trunk"];
   const symbolic = git(cwd, ["symbolic-ref", "refs/remotes/origin/HEAD"]);
   if (symbolic.status === 0) {
     const remoteHead = symbolic.stdout.trim();
     if (remoteHead.startsWith("refs/remotes/origin/") && refExists(remoteHead)) {
-      const candidate = remoteHead.slice("refs/remotes/origin/".length);
-      if (refExists(`refs/heads/${candidate}`)) {
-        return candidate;
-      }
-      return remoteReviewBase(cwd, remoteHead);
+      candidates.unshift(remoteHead.slice("refs/remotes/origin/".length));
     }
   }
 
-  const candidates = ["main", "master", "trunk"];
   for (const candidate of candidates) {
-    if (refExists(`refs/heads/${candidate}`)) {
-      return candidate;
+    const localRef = `refs/heads/${candidate}`;
+    if (refExists(localRef)) {
+      return reviewBaseRef(cwd, localRef, candidate);
     }
     const remoteRef = `refs/remotes/origin/${candidate}`;
     if (refExists(remoteRef)) {
-      return remoteReviewBase(cwd, remoteRef);
+      return reviewBaseRef(cwd, remoteRef, `origin/${candidate}`);
     }
   }
 
