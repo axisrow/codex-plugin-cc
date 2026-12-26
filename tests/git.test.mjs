@@ -63,23 +63,29 @@ test("auto review uses a verified origin/HEAD even without a matching local bran
   assert.equal(resolveReviewTarget(cwd).baseRef, "origin/stable");
 });
 
-test("auto review retains the remote diff when a local branch shadows origin/stable", () => {
-  const cwd = makeTempDir();
-  initGitRepo(cwd);
-  const remote = "refs/remotes/origin/stable";
-  run("git", ["commit", "--allow-empty", "-m", "base"], { cwd });
-  run("git", ["update-ref", remote, "HEAD"], { cwd });
-  run("git", ["symbolic-ref", "refs/remotes/origin/HEAD", remote], { cwd });
-  run("git", ["checkout", "-b", "feature"], { cwd });
-  fs.writeFileSync(path.join(cwd, "app.js"), "const feature = true;\n");
-  run("git", ["add", "app.js"], { cwd });
-  run("git", ["commit", "-m", "feature"], { cwd });
-  run("git", ["branch", "origin/stable", "HEAD"], { cwd });
+for (const candidate of ["stable", "main", "master", "trunk"]) {
+  const stale = candidate !== "stable";
+  test(`auto review retains the diff when a local branch shadows origin/${candidate}`, () => {
+    const cwd = makeTempDir();
+    initGitRepo(cwd);
+    const remote = `refs/remotes/origin/${candidate}`;
+    run("git", ["commit", "--allow-empty", "-m", "base"], { cwd });
+    if (stale) {
+      run("git", ["branch", "-m", "gone"], { cwd });
+    }
+    run("git", ["update-ref", remote, "HEAD"], { cwd });
+    run("git", ["symbolic-ref", "refs/remotes/origin/HEAD", stale ? "refs/remotes/origin/gone" : remote], { cwd });
+    run("git", ["checkout", "-b", "feature"], { cwd });
+    fs.writeFileSync(path.join(cwd, "app.js"), "const feature = true;\n");
+    run("git", ["add", "app.js"], { cwd });
+    run("git", ["commit", "-m", "feature"], { cwd });
+    run("git", ["branch", `origin/${candidate}`, "HEAD"], { cwd });
 
-  const target = resolveReviewTarget(cwd);
-  assert.match(collectReviewContext(cwd, target).content, /const feature = true/);
-  assert.equal(target.baseRef, remote);
-});
+    const target = resolveReviewTarget(cwd);
+    assert.match(collectReviewContext(cwd, target).content, /const feature = true/);
+    assert.equal(target.baseRef, remote);
+  });
+}
 
 test("default branch names with special characters are passed to git literally", () => {
   const cwd = makeTempDir();

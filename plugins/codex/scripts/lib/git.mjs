@@ -91,6 +91,13 @@ export function getRepoRoot(cwd) {
   return gitChecked(cwd, ["rev-parse", "--show-toplevel"]).stdout.trim();
 }
 
+function remoteReviewBase(cwd, remoteRef) {
+  // A local branch named origin/<candidate> can shadow the remote-tracking ref.
+  const short = remoteRef.slice("refs/remotes/".length);
+  const resolved = git(cwd, ["rev-parse", "--symbolic-full-name", "--verify", short]);
+  return resolved.status === 0 && resolved.stdout.trim() === remoteRef ? short : remoteRef;
+}
+
 export function detectDefaultBranch(cwd) {
   const refExists = (ref) => git(cwd, ["show-ref", "--verify", "--quiet", ref]).status === 0;
   const symbolic = git(cwd, ["symbolic-ref", "refs/remotes/origin/HEAD"]);
@@ -101,10 +108,7 @@ export function detectDefaultBranch(cwd) {
       if (refExists(`refs/heads/${candidate}`)) {
         return candidate;
       }
-      // A local branch named origin/<candidate> can shadow the remote-tracking ref.
-      const short = `origin/${candidate}`;
-      const resolved = git(cwd, ["rev-parse", "--symbolic-full-name", "--verify", short]);
-      return resolved.status === 0 && resolved.stdout.trim() === remoteHead ? short : remoteHead;
+      return remoteReviewBase(cwd, remoteHead);
     }
   }
 
@@ -113,8 +117,9 @@ export function detectDefaultBranch(cwd) {
     if (refExists(`refs/heads/${candidate}`)) {
       return candidate;
     }
-    if (refExists(`refs/remotes/origin/${candidate}`)) {
-      return `origin/${candidate}`;
+    const remoteRef = `refs/remotes/origin/${candidate}`;
+    if (refExists(remoteRef)) {
+      return remoteReviewBase(cwd, remoteRef);
     }
   }
 
