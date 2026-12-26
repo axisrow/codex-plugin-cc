@@ -219,6 +219,12 @@ function nativeReviewText(target) {
 
 function structuredReviewPayload(prompt) {
   if (prompt.includes("adversarial software review")) {
+    if (BEHAVIOR === "adversarial-fenced") {
+      const fence = String.fromCharCode(96).repeat(3);
+      return fence + "json\\n" + JSON.stringify({
+        verdict: "approve", summary: "Clean.", findings: [], next_steps: []
+      }) + "\\n" + fence;
+    }
     if (BEHAVIOR === "adversarial-clean") {
       return JSON.stringify({
         verdict: "approve",
@@ -276,6 +282,9 @@ function taskPayload(prompt, resume) {
 
 const args = process.argv.slice(2);
 if (args[0] === "--version") {
+  if (BEHAVIOR === "slow-version") {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
+  }
 	  console.log(VERSION);
   process.exit(0);
 }
@@ -350,6 +359,9 @@ rl.on("line", (line) => {
         break;
 
       case "thread/start": {
+        if (BEHAVIOR === "slow-thread-start") {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 9000);
+        }
         if (BEHAVIOR === "auth-run-fails") {
           throw new Error("authentication expired; run codex login");
         }

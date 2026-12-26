@@ -22,7 +22,7 @@ import { buildPersistentTaskThreadName, DEFAULT_CONTINUE_PROMPT } from "./lib/ta
 import { resolveClaudeSessionPath } from "./lib/claude-session-transfer.mjs";
 import { readStdinIfPiped } from "./lib/fs.mjs";
 import { collectReviewContext, ensureGitRepository, resolveReviewTarget } from "./lib/git.mjs";
-import { binaryAvailable, terminateProcessTree } from "./lib/process.mjs";
+import { binaryAvailable, terminateProcessTree, withCommandDeadline } from "./lib/process.mjs";
 import { loadPromptTemplate, interpolateTemplate } from "./lib/prompts.mjs";
 import {
   generateJobId,
@@ -49,6 +49,7 @@ import {
   createJobProgressUpdater,
   createJobRecord,
   createProgressReporter,
+  markWorkerJobDead,
   nowIso,
   registerWorkerCrashGuard,
   runTrackedJob,
@@ -774,12 +775,34 @@ function requireTaskRequest(prompt, resumeLast) {
   }
 }
 
+async function runBackgroundReview(job, logFile, budgetMs, run) {
+  // Allow captureTurn to interrupt a live turn (5s) before forcing this
+  // one-shot CLI to exit if setup or transport teardown is still stuck.
+  const guard = setTimeout(() => {
+    const message = `Background review exceeded the ${budgetMs}ms hard wall-clock ceiling.`;
+    try {
+      markWorkerJobDead(job.workspaceRoot, job.id, logFile, message);
+      fs.writeSync(2, message + "\n");
+    } finally {
+      process.exit(1);
+    }
+  }, budgetMs + 6000);
+  try {
+    return await withCommandDeadline(budgetMs, run);
+  } finally {
+    clearTimeout(guard);
+  }
+}
+
 async function runForegroundCommand(job, runner, options = {}) {
   const { logFile, progress } = createTrackedProgress(job, {
     logFile: options.logFile,
     stderr: !options.json
   });
-  const execution = await runTrackedJob(job, () => runner(progress), { logFile });
+  const run = () => runTrackedJob(job, () => runner(progress), { logFile });
+  const execution = options.reviewBudgetMs
+    ? await runBackgroundReview(job, logFile, options.reviewBudgetMs, run)
+    : await run();
   outputResult(options.json ? execution.payload : execution.rendered, options.json);
   if (execution.exitStatus !== 0) {
     process.exitCode = execution.exitStatus;
@@ -858,6 +881,7 @@ async function handleReviewCommand(argv, config) {
     jobClass: "review",
     summary: metadata.summary
   });
+  const hardCeilingMs = resolveTurnHardCeilingMsFromOptions(options);
   await runForegroundCommand(
     job,
     (progress) =>
@@ -870,10 +894,13 @@ async function handleReviewCommand(argv, config) {
         focusText,
         reviewName: config.reviewName,
         turnTimeoutMs: resolveTurnTimeoutMsFromOptions(options),
-        hardCeilingMs: resolveTurnHardCeilingMsFromOptions(options),
+        hardCeilingMs,
         onProgress: progress
       }),
-    { json: options.json }
+    {
+      json: options.json,
+      reviewBudgetMs: options.background ? hardCeilingMs : undefined
+    }
   );
 }
 

@@ -3737,3 +3737,47 @@ test("adversarial review with stalled turn/start times out via --turn-timeout-ms
   const storedJob = readPersistedJob(repo);
   assert.equal(storedJob.status, "failed", "job must be marked failed");
 });
+
+function runBackgroundAdversarialReview(behavior, ceilingMs) {
+  const repo = makeTempDir();
+  const binDir = makeTempDir();
+  installFakeCodex(binDir, behavior);
+  initGitRepo(repo);
+  run("git", ["commit", "--allow-empty", "-m", "base"], { cwd: repo });
+  const base = run("git", ["rev-parse", "HEAD"], { cwd: repo }).stdout.trim();
+  fs.writeFileSync(path.join(repo, "README.md"), "hello\n");
+  run("git", ["add", "README.md"], { cwd: repo });
+  run("git", ["commit", "-m", "change"], { cwd: repo });
+  const result = run("node", [SCRIPT, "adversarial-review", "--background", "--json", "--base", base, "Check correctness"], {
+    cwd: repo,
+    env: { ...buildEnv(binDir), CODEX_TURN_HARD_CEILING_MS: String(ceilingMs) }
+  });
+  return { result, job: readPersistedJob(repo), binDir };
+}
+
+test("background adversarial review parses fenced JSON and preserves the original message", () => {
+  const { result, job } = runBackgroundAdversarialReview("adversarial-fenced", 30000);
+  assert.equal(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.parseError, null);
+  assert.equal(payload.result.verdict, "approve");
+  assert.deepEqual(payload.result.findings, []);
+  assert.match(payload.rawOutput, /^```json/);
+  assert.equal(payload.codex.stdout, payload.rawOutput);
+  assert.deepEqual(job.result.result, payload.result);
+});
+
+for (const behavior of ["slow-version", "slow-thread-start", "long-progress-hits-wall-clock-ceiling"]) {
+  test(`background adversarial review enforces the hard ceiling during ${behavior}`, () => {
+    const { result, job, binDir } = runBackgroundAdversarialReview(behavior, behavior.startsWith("slow") ? 1000 : 3500);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /hard wall-clock ceiling/i);
+    assert.equal(job.status, "failed");
+    assert.equal(job.pid, null);
+    assert.match(job.errorMessage, /hard wall-clock ceiling/i);
+    if (behavior === "long-progress-hits-wall-clock-ceiling") {
+      const state = JSON.parse(fs.readFileSync(path.join(binDir, "fake-codex-state.json"), "utf8"));
+      assert.ok(state.lastInterrupt);
+    }
+  });
+}
