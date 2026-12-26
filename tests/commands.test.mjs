@@ -22,8 +22,8 @@ test("review command uses AskUserQuestion and background Bash while staying revi
   assert.match(source, /```typescript/);
   assert.match(source, /review "\$ARGUMENTS"/);
   assert.match(source, /\[--scope auto\|working-tree\|branch\]/);
-  assert.match(source, /--model <model\|spark\|sol\|terra\|luna>/);
-  assert.match(source, /--effort <none\|minimal\|low\|medium\|high\|xhigh\|max\|ultra>/);
+  assert.match(source, /--model <model\|spark\|sol\|terra\|luna\|default\|auto>/);
+  assert.match(source, /--effort <default\|auto\|none\|minimal\|low\|medium\|high\|xhigh\|max\|ultra>/);
   assert.match(source, /are not focus text/i);
   assert.match(source, /run_in_background:\s*true/);
   assert.match(source, /command:\s*`node "\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/codex-companion\.mjs" review "\$ARGUMENTS"`/);
@@ -45,8 +45,8 @@ test("review command uses AskUserQuestion and background Bash while staying revi
   assert.match(source, /rewrite a natural-language model or effort mention into the corresponding/i);
   assert.match(source, /Model\/effort recognition \(natural-language phrases\):/i);
   assert.match(source, /in ANY natural language, including transliteration, typos, and non-Latin scripts/i);
-  assert.match(source, /Canonical model aliases \(the only values `--model` accepts as short names\): `spark` → gpt-5\.3-codex-spark/i);
-  assert.match(source, /Canonical reasoning efforts \(the only values `--effort` accepts\): `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`/i);
+  assert.match(source, /Canonical model aliases: `spark` → gpt-5\.3-codex-spark/i);
+  assert.match(source, /Canonical reasoning efforts: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`/i);
   assert.match(source, /use `AskUserQuestion` once with a suggested corrected command/i);
   assert.match(source, /Examples only, not exhaustive/i);
 });
@@ -62,8 +62,8 @@ test("adversarial review command uses AskUserQuestion and background Bash while 
   assert.match(source, /```typescript/);
   assert.match(source, /adversarial-review "\$ARGUMENTS"/);
   assert.match(source, /\[--scope auto\|working-tree\|branch\].*\[focus \.\.\.\]/);
-  assert.match(source, /--model <model\|spark\|sol\|terra\|luna>/);
-  assert.match(source, /--effort <none\|minimal\|low\|medium\|high\|xhigh\|max\|ultra>/);
+  assert.match(source, /--model <model\|spark\|sol\|terra\|luna\|default\|auto>/);
+  assert.match(source, /--effort <default\|auto\|none\|minimal\|low\|medium\|high\|xhigh\|max\|ultra>/);
   assert.match(source, /must not become part of the focus text/i);
   assert.match(source, /run_in_background:\s*true/);
   assert.match(source, /command:\s*`node "\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/codex-companion\.mjs" adversarial-review "\$ARGUMENTS"`/);
@@ -124,8 +124,8 @@ test("rescue command absorbs continue semantics", () => {
   assert.match(rescue, /--background\|--wait/);
   assert.match(rescue, /--cwd <dir>/);
   assert.match(rescue, /--resume\|--fresh/);
-  assert.match(rescue, /--model <model\|spark\|sol\|terra\|luna>/);
-  assert.match(rescue, /--effort <none\|minimal\|low\|medium\|high\|xhigh\|max\|ultra>/);
+  assert.match(rescue, /--model <model\|spark\|sol\|terra\|luna\|default\|auto>/);
+  assert.match(rescue, /--effort <default\|auto\|none\|minimal\|low\|medium\|high\|xhigh\|max\|ultra>/);
   assert.match(rescue, /task-resume-candidate --json/);
   assert.match(rescue, /task-resume-candidate --json --cwd "<dir>"/);
   assert.match(rescue, /request includes `--cwd <dir>` or `-C <dir>`.*same directory.*helper/i);

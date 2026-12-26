@@ -92,6 +92,7 @@ const DEFAULT_TURN_TIMEOUT_MS = 600000;
 const DEFAULT_TURN_HARD_CEILING_MS = 45 * 60 * 1000;
 const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 const VALID_REASONING_EFFORTS = new Set(REASONING_EFFORTS);
+const NO_OVERRIDE_VALUES = new Set(["default", "auto"]);
 const MODEL_ALIASES = new Map([
   ["spark", "gpt-5.3-codex-spark"],
   ["sol", "gpt-5.6-sol"],
@@ -105,9 +106,9 @@ function printUsage() {
     [
       "Usage:",
       "  node scripts/codex-companion.mjs setup [--enable-review-gate|--disable-review-gate] [--json]",
-      "  node scripts/codex-companion.mjs review [--wait|--background] [--base <ref>] [--scope <auto|working-tree|branch>] [--model <model|spark|sol|terra|luna>] [--effort <none|minimal|low|medium|high|xhigh|max|ultra>]",
-      "  node scripts/codex-companion.mjs adversarial-review [--wait|--background] [--base <ref>] [--scope <auto|working-tree|branch>] [--model <model|spark|sol|terra|luna>] [--effort <none|minimal|low|medium|high|xhigh|max|ultra>] [focus text]",
-      "  node scripts/codex-companion.mjs task [--background] [--write] [--read-only] [--cwd <dir>] [--resume-last|--resume|--fresh] [--model <model|spark|sol|terra|luna>] [--effort <none|minimal|low|medium|high|xhigh|max|ultra>] [prompt]",
+      "  node scripts/codex-companion.mjs review [--wait|--background] [--base <ref>] [--scope <auto|working-tree|branch>] [--model <model|spark|sol|terra|luna|default|auto>] [--effort <default|auto|none|minimal|low|medium|high|xhigh|max|ultra>]",
+      "  node scripts/codex-companion.mjs adversarial-review [--wait|--background] [--base <ref>] [--scope <auto|working-tree|branch>] [--model <model|spark|sol|terra|luna|default|auto>] [--effort <default|auto|none|minimal|low|medium|high|xhigh|max|ultra>] [focus text]",
+      "  node scripts/codex-companion.mjs task [--background] [--write] [--read-only] [--cwd <dir>] [--resume-last|--resume|--fresh] [--model <model|spark|sol|terra|luna|default|auto>] [--effort <default|auto|none|minimal|low|medium|high|xhigh|max|ultra>] [prompt]",
       "  node scripts/codex-companion.mjs transfer [--source <claude-jsonl>] [--json]",
       "  node scripts/codex-companion.mjs status [job-id] [--all] [--json]",
       "  node scripts/codex-companion.mjs result [job-id] [--json]",
@@ -133,10 +134,11 @@ function normalizeRequestedModel(model) {
     return null;
   }
   const normalized = String(model).trim();
-  if (!normalized) {
+  const key = normalized.toLowerCase();
+  if (!normalized || NO_OVERRIDE_VALUES.has(key)) {
     return null;
   }
-  return MODEL_ALIASES.get(normalized.toLowerCase()) ?? normalized;
+  return MODEL_ALIASES.get(key) ?? normalized;
 }
 
 function normalizeReasoningEffort(effort) {
@@ -144,12 +146,12 @@ function normalizeReasoningEffort(effort) {
     return null;
   }
   const normalized = String(effort).trim().toLowerCase();
-  if (!normalized) {
+  if (!normalized || NO_OVERRIDE_VALUES.has(normalized)) {
     return null;
   }
   if (!VALID_REASONING_EFFORTS.has(normalized)) {
     throw new Error(
-      `Unsupported reasoning effort "${effort}". Use one of: ${REASONING_EFFORTS.join(", ")}.`
+      `Unsupported reasoning effort "${effort}". Use one of: ${REASONING_EFFORTS.join(", ")}. Use default or auto for no override.`
     );
   }
   return normalized;

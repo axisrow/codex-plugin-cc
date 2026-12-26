@@ -1184,25 +1184,27 @@ test("task supports max and ultra while rejecting unsupported model combinations
   assert.equal(JSON.parse(fs.readFileSync(statePath, "utf8")).lastThreadStart.model, "gpt-5.6-sol");
 });
 
-test("task validates model and effort inherited from Codex config", () => {
-  const repo = makeTempDir();
-  const binDir = makeTempDir();
-  const statePath = path.join(binDir, "fake-codex-state.json");
-  installFakeCodex(binDir, "inherited-sol-max");
-  initGitRepo(repo);
+for (const flags of [[], ["--model", "auto", "--effort", "default"]]) {
+  test(`task inherits model and effort from config with ${flags.join(" ") || "no overrides"}`, () => {
+    const repo = makeTempDir();
+    const binDir = makeTempDir();
+    const statePath = path.join(binDir, "fake-codex-state.json");
+    installFakeCodex(binDir, "inherited-sol-max");
+    initGitRepo(repo);
 
-  const result = run("node", [SCRIPT, "task", "check inherited selection"], {
-    cwd: repo,
-    env: buildEnv(binDir)
+    const result = run("node", [SCRIPT, "task", ...flags, "check inherited selection"], {
+      cwd: repo,
+      env: buildEnv(binDir)
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    assert.equal(state.lastThreadStart.model, "gpt-5.6-sol");
+    assert.equal(state.lastThreadStart.effort, "max");
+    assert.equal(state.lastTurnStart.model, null);
+    assert.equal(state.lastTurnStart.effort, null);
   });
-
-  assert.equal(result.status, 0, result.stderr);
-  const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
-  assert.equal(state.lastThreadStart.model, "gpt-5.6-sol");
-  assert.equal(state.lastThreadStart.effort, "max");
-  assert.equal(state.lastTurnStart.model, null);
-  assert.equal(state.lastTurnStart.effort, null);
-});
+}
 
 test("task rejects an unsupported model and effort inherited from Codex config", () => {
   const repo = makeTempDir();
@@ -1299,6 +1301,39 @@ test("review rejects an unsupported explicit selection before creating a thread"
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /not supported by model "gpt-5\.6-luna"/i);
   assert.equal(JSON.parse(fs.readFileSync(statePath, "utf8")).threads.length, 0);
+});
+
+test("adversarial-review treats default and auto as omitted overrides and rejects unknown effort", () => {
+  const repo = makeTempDir();
+  const binDir = makeTempDir();
+  installFakeCodex(binDir);
+  initGitRepo(repo);
+  fs.writeFileSync(path.join(repo, "README.md"), "hello\n");
+
+  const review = (...flags) => run("node", [SCRIPT, "adversarial-review", "--json", ...flags, "test"], {
+    cwd: repo,
+    env: buildEnv(binDir)
+  });
+  for (const flags of [
+    [],
+    ["--effort", "default"],
+    ["--model", "default"],
+    ["--model", "default", "--effort", "default"],
+    ["--model", " AUTO ", "--effort", " AUTO "]
+  ]) {
+    const result = review(...flags);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /Codex: model=default effort=default/);
+    const state = JSON.parse(fs.readFileSync(path.join(binDir, "fake-codex-state.json"), "utf8"));
+    assert.equal(state.lastThreadStart.model, FAKE_RESOLVED_SETTINGS.model);
+    assert.equal(state.lastTurnStart.model, null);
+    assert.equal(state.lastThreadStart.effort, null);
+    assert.equal(state.lastTurnStart.effort, null);
+  }
+
+  const invalid = review("--effort", "bogus");
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /Unsupported reasoning effort "bogus"/);
 });
 
 test("review and adversarial-review consume model and effort flags instead of leaking them into focus text", () => {

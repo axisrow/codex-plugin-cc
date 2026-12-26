@@ -1,6 +1,6 @@
 ---
 description: Run a Codex code review against local git state
-argument-hint: '[--wait|--background] [--base <ref>] [--scope auto|working-tree|branch] [--model <model|spark|sol|terra|luna>] [--effort <none|minimal|low|medium|high|xhigh|max|ultra>]'
+argument-hint: '[--wait|--background] [--base <ref>] [--scope auto|working-tree|branch] [--model <model|spark|sol|terra|luna|default|auto>] [--effort <default|auto|none|minimal|low|medium|high|xhigh|max|ultra>]'
 disable-model-invocation: true
 allowed-tools: Read, Glob, Grep, Bash(node:*), Bash(git:*), AskUserQuestion
 ---
@@ -41,8 +41,9 @@ Argument handling:
 
 Model/effort recognition (natural-language phrases):
 - The user may write the model or effort in ANY natural language, including transliteration, typos, and non-Latin scripts (e.g. Cyrillic, Thai, Japanese). They will often omit the `--` flags entirely (e.g. "review model sol effort xhigh" or its equivalent in another language).
-- Canonical model aliases (the only values `--model` accepts as short names): `spark` → gpt-5.3-codex-spark, `sol` → gpt-5.6-sol, `terra` → gpt-5.6-terra, `luna` → gpt-5.6-luna. A concrete model id (e.g. `gpt-5.4-mini`) is passed through unchanged.
-- Canonical reasoning efforts (the only values `--effort` accepts): `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`.
+- Canonical model aliases: `spark` → gpt-5.3-codex-spark, `sol` → gpt-5.6-sol, `terra` → gpt-5.6-terra, `luna` → gpt-5.6-luna. A concrete model id (e.g. `gpt-5.4-mini`) is passed through unchanged.
+- Canonical reasoning efforts: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`.
+- For either `--model` or `--effort`, passing `default` or `auto` is equivalent to omitting that flag.
 - Before forwarding `$ARGUMENTS` to the companion, scan the raw arguments for model/effort intent in any language, map it to the canonical value above, and emit the result as `--model <canonical>` / `--effort <canonical>`. Use your judgment for language variants, transliteration, and typos — do not try to enumerate them. (Examples only, not exhaustive: a user writing "сол" or "sol" means `--model sol`; "ххай", "хай", "extra high", or "very high" means `--effort xhigh`.)
 - `/codex:review` does not accept focus text. If, after extracting every recognized model/effort mention, the phrase is fully consumed, drop those words and forward only the resulting `--model`/`--effort` flags. If any non-flag words remain that you cannot map to model or effort, do NOT forward them (the companion will reject them). Instead use `AskUserQuestion` once with a suggested corrected command, e.g. `node ... review --model sol --effort xhigh`, and ask the user to confirm or clarify.
 
