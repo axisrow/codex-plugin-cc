@@ -92,22 +92,22 @@ export function getRepoRoot(cwd) {
 }
 
 export function detectDefaultBranch(cwd) {
+  const refExists = (ref) => git(cwd, ["show-ref", "--verify", "--quiet", ref]).status === 0;
   const symbolic = git(cwd, ["symbolic-ref", "refs/remotes/origin/HEAD"]);
   if (symbolic.status === 0) {
     const remoteHead = symbolic.stdout.trim();
-    if (remoteHead.startsWith("refs/remotes/origin/")) {
-      return remoteHead.replace("refs/remotes/origin/", "");
+    if (remoteHead.startsWith("refs/remotes/origin/") && refExists(remoteHead)) {
+      const candidate = remoteHead.slice("refs/remotes/origin/".length);
+      return refExists(`refs/heads/${candidate}`) ? candidate : `origin/${candidate}`;
     }
   }
 
   const candidates = ["main", "master", "trunk"];
   for (const candidate of candidates) {
-    const local = git(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${candidate}`]);
-    if (local.status === 0) {
+    if (refExists(`refs/heads/${candidate}`)) {
       return candidate;
     }
-    const remote = git(cwd, ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${candidate}`]);
-    if (remote.status === 0) {
+    if (refExists(`refs/remotes/origin/${candidate}`)) {
       return `origin/${candidate}`;
     }
   }
