@@ -219,6 +219,12 @@ function nativeReviewText(target) {
 
 function structuredReviewPayload(prompt) {
   if (prompt.includes("adversarial software review")) {
+    if (BEHAVIOR === "adversarial-fenced") {
+      const fence = String.fromCharCode(96).repeat(3);
+      return fence + "json\\n" + JSON.stringify({
+        verdict: "approve", summary: "Clean.", findings: [], next_steps: []
+      }) + "\\n" + fence;
+    }
     if (BEHAVIOR === "adversarial-clean") {
       return JSON.stringify({
         verdict: "approve",
@@ -276,6 +282,9 @@ function taskPayload(prompt, resume) {
 
 const args = process.argv.slice(2);
 if (args[0] === "--version") {
+  if (BEHAVIOR === "slow-version") {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
+  }
 	  console.log(VERSION);
   process.exit(0);
 }
@@ -296,6 +305,14 @@ if (args[0] === "login") {
 }
 if (args[0] !== "app-server") {
   process.exit(1);
+}
+if (BEHAVIOR === "wrapped-initialize" && !args.includes("--wrapped")) {
+  const child = require("node:child_process").spawn(process.execPath, [...process.argv.slice(1), "--wrapped"], {
+    stdio: "inherit"
+  });
+  process.on("SIGTERM", () => child.kill("SIGTERM"));
+  child.on("exit", () => process.exit(0));
+  return;
 }
 const bootState = loadState();
 bootState.appServerStarts = (bootState.appServerStarts || 0) + 1;
@@ -321,6 +338,20 @@ rl.on("line", (line) => {
   try {
     switch (message.method) {
       case "initialize":
+        if (["stalled-initialize-keepalive", "wrapped-initialize", "ignore-term-initialize"].includes(BEHAVIOR)) {
+          // Simulate a direct server that keeps running after stdin closes.
+          state.directPid = process.pid;
+          if (BEHAVIOR === "wrapped-initialize") state.wrapperPid = process.ppid;
+          if (BEHAVIOR === "ignore-term-initialize") {
+            process.on("SIGTERM", () => {
+              state.receivedTerm = true;
+              saveState(state);
+            });
+          }
+          saveState(state);
+          setTimeout(() => process.exit(1), BEHAVIOR === "ignore-term-initialize" ? 16000 : 30000);
+          break;
+        }
         if (BEHAVIOR === "stalled-initialize") {
           // Never respond — simulates a spawned app-server that is alive (stdin
           // open) but wedged on initialize. SpawnedCodexAppServerClient.initialize()
@@ -350,6 +381,9 @@ rl.on("line", (line) => {
         break;
 
       case "thread/start": {
+        if (BEHAVIOR === "slow-thread-start") {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 9000);
+        }
         if (BEHAVIOR === "auth-run-fails") {
           throw new Error("authentication expired; run codex login");
         }

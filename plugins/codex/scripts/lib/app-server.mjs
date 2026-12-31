@@ -14,7 +14,7 @@ import { spawn } from "node:child_process";
 import readline from "node:readline";
 import { parseBrokerEndpoint } from "./broker-endpoint.mjs";
 import { ensureBrokerSession, loadReusableBrokerSession } from "./broker-lifecycle.mjs";
-import { terminateProcessTree } from "./process.mjs";
+import { remainingCommandMs, terminateProcessTree } from "./process.mjs";
 
 const PLUGIN_MANIFEST_URL = new URL("../../.claude-plugin/plugin.json", import.meta.url);
 const PLUGIN_MANIFEST = JSON.parse(fs.readFileSync(PLUGIN_MANIFEST_URL, "utf8"));
@@ -267,20 +267,44 @@ class AppServerClientBase {
   }
 }
 
+// Only direct children of this process belong to the CLI. A broker connection
+// has no entry here, even when the broker was started by this invocation.
+const spawnedClients = new Set();
+
+export async function stopSpawnedAppServers(reason) {
+  await Promise.all([...spawnedClients].map((client) => {
+    // exitPromise can resolve on protocol failure before the OS reaps the child.
+    const exited = new Promise((resolve) => client.proc.once("exit", resolve));
+    // Give a launcher time to forward SIGTERM and reap its server before
+    // escalating within the guard's one-second cleanup window.
+    client.shutdownError = reason;
+    client.killChildNow();
+    const force = setTimeout(() => client.killChildNow(true), 300);
+    return exited.finally(() => clearTimeout(force));
+  }));
+}
+
 class SpawnedCodexAppServerClient extends AppServerClientBase {
   constructor(cwd, options = {}) {
     super(cwd, options);
     this.transport = "direct";
+    this.shutdownError = null;
   }
 
   async initialize() {
+    // Isolate the guarded direct server and its launcher from the CLI's
+    // process group. Broker connections do not spawn a child here.
+    this.ownsProcessGroup = process.platform !== "win32" && remainingCommandMs() != null;
     this.proc = spawn("codex", ["app-server"], {
+      detached: this.ownsProcessGroup,
       cwd: this.cwd,
       env: this.options.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],
       shell: process.platform === "win32" ? (process.env.SHELL || true) : false,
       windowsHide: true
     });
+
+    if (this.proc.pid) spawnedClients.add(this);
 
     this.proc.stdout.setEncoding("utf8");
     this.proc.stderr.setEncoding("utf8");
@@ -294,6 +318,10 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
     });
 
     this.proc.on("exit", (code, signal) => {
+      spawnedClients.delete(this);
+      // A launcher can exit before its server. No live members of this
+      // private group should outlast the direct transport.
+      if (this.ownsProcessGroup && this.proc.killed) this.killServerGroup();
       const stderr = this.stderr.trim();
       const detail =
         code === 0
@@ -301,7 +329,7 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
           : createProtocolError(
               `codex app-server exited unexpectedly (${signal ? `signal ${signal}` : `exit ${code}`}).${stderr ? `\n${stderr}` : ""}`
             );
-      this.handleExit(detail);
+      this.handleExit(this.shutdownError ?? detail);
     });
 
     this.readline = readline.createInterface({ input: this.proc.stdout });
@@ -336,19 +364,29 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
     this.notify("initialized", {});
   }
 
+  killServerGroup() {
+    try {
+      process.kill(-this.proc.pid, "SIGKILL");
+    } catch {
+      // Normally the launcher already reaped its server (ESRCH).
+    }
+  }
+
   // Best-effort synchronous kill of the spawned child. On Windows with
   // shell:true the direct child is cmd.exe, so terminateProcessTree takes the
-  // whole tree (grandchild node included); elsewhere SIGTERM suffices. Shared
-  // by initialize()'s handshake-failure path and close()'s deferred kill.
-  killChildNow() {
-    if (!(this.proc && !this.proc.killed && this.proc.exitCode === null)) {
+  // whole tree (grandchild node included). Only the final CLI guard escalates
+  // to SIGKILL, including when an earlier SIGTERM was ignored.
+  killChildNow(force = false) {
+    if (!this.proc || (!force && this.proc.killed) || this.proc.exitCode !== null || this.proc.signalCode !== null) {
       return;
     }
     try {
       if (process.platform === "win32") {
         terminateProcessTree(this.proc.pid);
+      } else if (force && this.ownsProcessGroup) {
+        this.killServerGroup();
       } else {
-        this.proc.kill("SIGTERM");
+        this.proc.kill(force ? "SIGKILL" : "SIGTERM");
       }
     } catch {
       // Best-effort cleanup — swallow to avoid crashing the host during shutdown.

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { isProbablyText } from "./fs.mjs";
-import { formatCommandFailure, runCommand, runCommandChecked } from "./process.mjs";
+import { formatCommandFailure, remainingCommandMs, runCommand, runCommandChecked } from "./process.mjs";
 
 const MAX_UNTRACKED_BYTES = 24 * 1024;
 const DEFAULT_INLINE_DIFF_MAX_FILES = 2;
@@ -196,24 +196,34 @@ function formatSection(title, body) {
 
 function formatUntrackedFile(cwd, relativePath) {
   const absolutePath = path.join(cwd, relativePath);
-  let stat;
-  try {
-    stat = fs.statSync(absolutePath);
-  } catch {
-    return `### ${relativePath}\n(skipped: broken symlink or unreadable file)`;
-  }
-  if (stat.isDirectory()) {
-    return `### ${relativePath}\n(skipped: directory)`;
-  }
-  if (stat.size > MAX_UNTRACKED_BYTES) {
-    return `### ${relativePath}\n(skipped: ${stat.size} bytes exceeds ${MAX_UNTRACKED_BYTES} byte limit)`;
-  }
-
+  remainingCommandMs();
+  let fd;
   let buffer;
   try {
-    buffer = fs.readFileSync(absolutePath);
+    const stat = fs.lstatSync(absolutePath);
+    if (stat.isDirectory()) return `### ${relativePath}\n(skipped: directory)`;
+    if (stat.isSymbolicLink()) return `### ${relativePath}\n(skipped: symlink)`;
+    if (!stat.isFile()) return `### ${relativePath}\n(skipped: not a regular file)`;
+    // Refuse a swapped-in symlink or FIFO between lstat and open. Limit the
+    // read itself even if the file grows after the size check.
+    fd = fs.openSync(absolutePath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
+    const opened = fs.fstatSync(fd);
+    if (!opened.isFile()) return `### ${relativePath}\n(skipped: not a regular file)`;
+    if (opened.size > MAX_UNTRACKED_BYTES) {
+      return `### ${relativePath}\n(skipped: ${opened.size} bytes exceeds ${MAX_UNTRACKED_BYTES} byte limit)`;
+    }
+    buffer = Buffer.alloc(opened.size);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const count = fs.readSync(fd, buffer, offset, buffer.length - offset, offset);
+      if (count === 0) break;
+      offset += count;
+    }
+    buffer = buffer.subarray(0, offset);
   } catch {
     return `### ${relativePath}\n(skipped: broken symlink or unreadable file)`;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
   if (!isProbablyText(buffer)) {
     return `### ${relativePath}\n(skipped: binary file)`;

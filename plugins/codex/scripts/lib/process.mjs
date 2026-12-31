@@ -1,8 +1,28 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 
+// Synchronous Git and Codex probes block JS timers. Share the review's
+// remaining budget with them, scoped to this invocation and its async work.
+const commandDeadline = new AsyncLocalStorage();
+
+export function withCommandDeadline(timeoutMs, run) {
+  return commandDeadline.run(performance.now() + timeoutMs, run);
+}
+
+export function remainingCommandMs() {
+  const end = commandDeadline.getStore();
+  if (end == null) return undefined;
+  const remaining = Math.ceil(end - performance.now());
+  if (remaining <= 0) throw new Error("Background review exceeded its hard wall-clock ceiling.");
+  return remaining;
+}
+
 export function runCommand(command, args = [], options = {}) {
+  const timeout = remainingCommandMs();
   const result = spawnSync(command, args, {
+    timeout,
+    killSignal: "SIGKILL",
     cwd: options.cwd,
     env: options.env,
     encoding: "utf8",
@@ -13,6 +33,9 @@ export function runCommand(command, args = [], options = {}) {
     windowsHide: true
   });
 
+  if (timeout && /** @type {NodeJS.ErrnoException} */ (result.error)?.code === "ETIMEDOUT") {
+    throw new Error(`Background review exceeded its hard wall-clock ceiling during ${command}.`);
+  }
   const succeeded = result.status === 0 && result.signal === null && !result.error;
   // A child killed by a signal OR that failed to spawn (ENOENT/EAGAIN/maxBuffer)
   // returns status:null from spawnSync. Treat any of those as a non-zero exit so

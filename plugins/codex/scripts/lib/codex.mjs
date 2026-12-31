@@ -43,7 +43,7 @@ import path from "node:path";
 import { readJsonFile } from "./fs.mjs";
 import { BROKER_BUSY_RPC_CODE, BROKER_ENDPOINT_ENV, CodexAppServerClient } from "./app-server.mjs";
 import { loadBrokerSession } from "./broker-lifecycle.mjs";
-import { binaryAvailable } from "./process.mjs";
+import { binaryAvailable, remainingCommandMs, withCommandDeadline } from "./process.mjs";
 import { validateExplicitReasoningSelection, validateReasoningSelection } from "./model-catalog.mjs";
 import { TASK_THREAD_PREFIX } from "./task-thread.mjs";
 
@@ -731,6 +731,7 @@ async function captureTurn(client, threadId, startRequest, options = {}) {
     // state.resetIdleDeadline, consumed in applyTurnNotification) — it only
     // fires after a gap of silence at least this long, not after a fixed
     // amount of total turn time.
+    const hardCeilingMs = remainingCommandMs() ?? resolveHardCeilingMs(options);
     const idleTimeoutMs = resolveTurnTimeoutMs(options);
     let idleTimer = null;
     let rejectIdleDeadline = null;
@@ -753,7 +754,6 @@ async function captureTurn(client, threadId, startRequest, options = {}) {
     // resetting its own idle timer forever without ever completing. In the
     // foreground it also keeps the turn inside the host's own kill window so
     // the interrupt in the catch below can still run (#43).
-    const hardCeilingMs = resolveHardCeilingMs(options);
     let wallClockTimer = null;
     const wallClockCeiling = new Promise((_resolve, reject) => {
       wallClockTimer = setTimeout(() => {
@@ -811,11 +811,12 @@ async function captureTurn(client, threadId, startRequest, options = {}) {
       // Best-effort: if interrupt fails (broker gone, network down), the error
       // from the deadline still propagates — we just don't block on it.
       if (state.threadId && state.turnId && options.cwd) {
-        await interruptAppServerTurn(options.cwd, {
+        // The review budget may already be exhausted. Bound cleanup separately.
+        await withCommandDeadline(TURN_INTERRUPT_TIMEOUT_MS, () => interruptAppServerTurn(options.cwd, {
           threadId: state.threadId,
           turnId: state.turnId,
           timeoutMs: TURN_INTERRUPT_TIMEOUT_MS
-        }).catch(() => {});
+        })).catch(() => {});
       }
       throw error;
     } finally {

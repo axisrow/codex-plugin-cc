@@ -6,6 +6,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import { stopSpawnedAppServers } from "./lib/app-server.mjs";
 import { parseArgs, splitRawArgumentString } from "./lib/args.mjs";
 import {
   findLatestTaskThread,
@@ -21,8 +22,8 @@ import { parseStructuredOutput, readOutputSchema } from "./lib/structured-output
 import { buildPersistentTaskThreadName, DEFAULT_CONTINUE_PROMPT } from "./lib/task-thread.mjs";
 import { resolveClaudeSessionPath } from "./lib/claude-session-transfer.mjs";
 import { readStdinIfPiped } from "./lib/fs.mjs";
-import { collectReviewContext, ensureGitRepository, resolveReviewTarget } from "./lib/git.mjs";
-import { binaryAvailable, terminateProcessTree } from "./lib/process.mjs";
+import { collectReviewContext, resolveReviewTarget } from "./lib/git.mjs";
+import { binaryAvailable, remainingCommandMs, terminateProcessTree, withCommandDeadline } from "./lib/process.mjs";
 import { loadPromptTemplate, interpolateTemplate } from "./lib/prompts.mjs";
 import {
   generateJobId,
@@ -49,6 +50,7 @@ import {
   createJobProgressUpdater,
   createJobRecord,
   createProgressReporter,
+  markWorkerJobDead,
   nowIso,
   registerWorkerCrashGuard,
   runTrackedJob,
@@ -422,12 +424,7 @@ async function resolveLatestTrackedTaskThread(cwd, options = {}) {
 
 async function executeReviewRun(request) {
   ensureCodexAvailable(request.cwd);
-  ensureGitRepository(request.cwd);
-
-  const target = resolveReviewTarget(request.cwd, {
-    base: request.base,
-    scope: request.scope
-  });
+  const target = request.target;
   const reviewName = request.reviewName ?? "Review";
   if (reviewName === "Review") {
     const reviewTarget = validateNativeReviewRequest(target);
@@ -774,12 +771,41 @@ function requireTaskRequest(prompt, resumeLast) {
   }
 }
 
+async function runBackgroundReview(job, logFile, budgetMs, run) {
+  // Allow captureTurn to interrupt a live turn (5s) before forcing this
+  // one-shot CLI to exit if setup or transport teardown is still stuck.
+  const guard = setTimeout(async () => {
+    const message = `Background review exceeded the ${budgetMs}ms hard wall-clock ceiling.`;
+    try {
+      // Reserve the last second of the cleanup window for OS child exit.
+      await Promise.race([
+        stopSpawnedAppServers(new Error(message)),
+        new Promise((resolve) => setTimeout(resolve, 1000))
+      ]);
+      markWorkerJobDead(job.workspaceRoot, job.id, logFile, message);
+      fs.writeSync(2, message + "\n");
+    } finally {
+      process.exit(1);
+    }
+  }, remainingCommandMs() + 5000);
+  try {
+    return await run();
+  } finally {
+    // A rejected handshake can leave a child holding the event loop open.
+    // Keep the guard armed without delaying a clean process exit.
+    guard.unref();
+  }
+}
+
 async function runForegroundCommand(job, runner, options = {}) {
   const { logFile, progress } = createTrackedProgress(job, {
     logFile: options.logFile,
     stderr: !options.json
   });
-  const execution = await runTrackedJob(job, () => runner(progress), { logFile });
+  const run = () => runTrackedJob(job, () => runner(progress), { logFile });
+  const execution = options.reviewBudgetMs
+    ? await runBackgroundReview(job, logFile, options.reviewBudgetMs, run)
+    : await run();
   outputResult(options.json ? execution.payload : execution.rendered, options.json);
   if (execution.exitStatus !== 0) {
     process.exitCode = execution.exitStatus;
@@ -837,6 +863,14 @@ async function handleReviewCommand(argv, config) {
     }
   });
 
+  // Workspace discovery and target selection run synchronous Git commands.
+  // Start the single background budget before either can block.
+  const hardCeilingMs = resolveTurnHardCeilingMsFromOptions(options);
+  const run = () => runReviewCommand(config, options, positionals, hardCeilingMs);
+  return options.background ? withCommandDeadline(hardCeilingMs, run) : run();
+}
+
+async function runReviewCommand(config, options, positionals, hardCeilingMs) {
   const cwd = resolveCommandCwd(options);
   const workspaceRoot = resolveCommandWorkspace(options);
   const focusText = positionals.join(" ").trim();
@@ -863,17 +897,19 @@ async function handleReviewCommand(argv, config) {
     (progress) =>
       executeReviewRun({
         cwd,
-        base: options.base,
-        scope: options.scope,
+        target,
         model,
         effort,
         focusText,
         reviewName: config.reviewName,
         turnTimeoutMs: resolveTurnTimeoutMsFromOptions(options),
-        hardCeilingMs: resolveTurnHardCeilingMsFromOptions(options),
+        hardCeilingMs,
         onProgress: progress
       }),
-    { json: options.json }
+    {
+      json: options.json,
+      reviewBudgetMs: options.background ? hardCeilingMs : undefined
+    }
   );
 }
 

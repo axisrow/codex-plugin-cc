@@ -253,7 +253,7 @@ export async function runTrackedJob(job, runner, options = {}) {
   }
 }
 
-function markWorkerJobDead(workspaceRoot, jobId, logFile, errorMessage) {
+export function markWorkerJobDead(workspaceRoot, jobId, logFile, errorMessage) {
   const stored = readStoredJobOrNull(workspaceRoot, jobId);
   if (stored && stored.status !== "running" && stored.status !== "queued") {
     // Already terminal (e.g. /codex:cancel wrote "cancelled" and delivered the

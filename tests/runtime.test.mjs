@@ -2,17 +2,18 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { buildEnv, installFakeCodex } from "./fake-codex-fixture.mjs";
-import { initGitRepo, makeTempDir, run } from "./helpers.mjs";
+import { initGitRepo, makeTempDir, run, writeExecutable } from "./helpers.mjs";
 import { loadBrokerSession } from "../plugins/codex/scripts/lib/broker-lifecycle.mjs";
 import {
   resolveCancelableJob,
   settleCancellationAfterTermination
 } from "../plugins/codex/scripts/lib/job-control.mjs";
 import { resolveStateDir, upsertJob, writeJobFile } from "../plugins/codex/scripts/lib/state.mjs";
+import { isProcessAlive } from "../plugins/codex/scripts/lib/process.mjs";
 import { runTrackedJob } from "../plugins/codex/scripts/lib/tracked-jobs.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -3736,4 +3737,167 @@ test("adversarial review with stalled turn/start times out via --turn-timeout-ms
   assert.ok(elapsedMs < 15000, `must time out close to the requested budget, not the 600s default (took ${elapsedMs}ms)`);
   const storedJob = readPersistedJob(repo);
   assert.equal(storedJob.status, "failed", "job must be marked failed");
+});
+
+function backgroundReviewFixture(behavior = "adversarial-fenced") {
+  const repo = makeTempDir();
+  const binDir = makeTempDir();
+  installFakeCodex(binDir, behavior);
+  initGitRepo(repo);
+  run("git", ["commit", "--allow-empty", "-m", "base"], { cwd: repo });
+  const base = run("git", ["rev-parse", "HEAD"], { cwd: repo }).stdout.trim();
+  fs.writeFileSync(path.join(repo, "README.md"), "hello\n");
+  run("git", ["add", "README.md"], { cwd: repo });
+  run("git", ["commit", "-m", "change"], { cwd: repo });
+  const args = [SCRIPT, "adversarial-review", "--background", "--json"];
+  return { cwd: repo, bin: binDir, base, args, env: buildEnv(binDir) };
+}
+
+function runBackgroundAdversarialReview(behavior, ceilingMs, overrides = {}) {
+  const { cwd, bin, base, args, env } = backgroundReviewFixture(behavior);
+  const result = run("node", [...args, "--base", base, "Check correctness"], {
+    cwd,
+    env: { ...env, ...overrides, CODEX_TURN_HARD_CEILING_MS: String(ceilingMs) }
+  });
+  return { result, job: readPersistedJob(cwd), binDir: bin };
+}
+
+test("background adversarial review parses fenced JSON and preserves the original message", () => {
+  const { result, job } = runBackgroundAdversarialReview("adversarial-fenced", 30000);
+  assert.equal(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.parseError, null);
+  assert.equal(payload.result.verdict, "approve");
+  assert.deepEqual(payload.result.findings, []);
+  assert.match(payload.rawOutput, /^```json/);
+  assert.equal(payload.codex.stdout, payload.rawOutput);
+  assert.deepEqual(job.result.result, payload.result);
+});
+
+for (const behavior of ["slow-version", "slow-thread-start", "long-progress-hits-wall-clock-ceiling"]) {
+  test(`background adversarial review enforces the hard ceiling during ${behavior}`, () => {
+    const { result, job, binDir } = runBackgroundAdversarialReview(behavior, behavior.startsWith("slow") ? 1000 : 3500);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /hard wall-clock ceiling/i);
+    assert.equal(job.status, "failed");
+    assert.equal(job.pid, null);
+    assert.match(job.errorMessage, /hard wall-clock ceiling/i);
+    if (behavior === "slow-thread-start") {
+      const broker = loadBrokerSession(job.workspaceRoot);
+      if (broker) assert.ok(isProcessAlive(broker.pid), "guard killed the shared broker");
+    }
+    if (behavior === "long-progress-hits-wall-clock-ceiling") {
+      const state = JSON.parse(fs.readFileSync(path.join(binDir, "fake-codex-state.json"), "utf8"));
+      assert.ok(state.lastInterrupt);
+    }
+  });
+}
+
+test("background review guard reaps the direct server during a stalled handshake", () => {
+  const { result, job, binDir } = runBackgroundAdversarialReview("stalled-initialize-keepalive", 1500, {
+    CODEX_COMPANION_APP_SERVER_ENDPOINT: `unix:${path.join(makeTempDir(), "missing.sock")}`,
+    CODEX_COMPANION_SPAWNED_INITIALIZE_TIMEOUT_MS: "20000"
+  });
+  const { directPid } = JSON.parse(fs.readFileSync(path.join(binDir, "fake-codex-state.json"), "utf8"));
+  assert.ok(Number.isInteger(directPid) && directPid > 0);
+  try {
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /hard wall-clock ceiling/i);
+    assert.equal(job.status, "failed");
+    assert.equal(isProcessAlive(directPid), false, "direct server survived CLI exit");
+    assert.match(job.errorMessage, /hard wall-clock ceiling/i);
+  } finally {
+    if (isProcessAlive(directPid)) process.kill(directPid, "SIGKILL");
+  }
+});
+
+test("background guard reaps a forwarding wrapper and its server", { skip: process.platform === "win32" }, () => {
+  const { result, job, binDir } = runBackgroundAdversarialReview("wrapped-initialize", 1500, {
+    CODEX_COMPANION_APP_SERVER_ENDPOINT: `unix:${path.join(makeTempDir(), "missing.sock")}`,
+    CODEX_COMPANION_SPAWNED_INITIALIZE_TIMEOUT_MS: "10000"
+  });
+  const { directPid, wrapperPid } = JSON.parse(fs.readFileSync(path.join(binDir, "fake-codex-state.json"), "utf8"));
+  assert.ok(wrapperPid > 0 && directPid > 0);
+  try {
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(job.status, "failed");
+    assert.match(job.errorMessage, /hard wall-clock ceiling/i);
+    assert.equal(isProcessAlive(wrapperPid), false, "wrapper survived CLI exit");
+    assert.equal(isProcessAlive(directPid), false, "wrapped server survived CLI exit");
+  } finally {
+    for (const pid of [directPid, wrapperPid]) {
+      if (isProcessAlive(pid)) process.kill(pid, "SIGKILL");
+    }
+  }
+});
+
+test("background guard stays armed after initialize timeout if SIGTERM is ignored", { skip: process.platform === "win32" }, () => {
+  const { result, job, binDir } = runBackgroundAdversarialReview("ignore-term-initialize", 6500, {
+    CODEX_COMPANION_APP_SERVER_ENDPOINT: `unix:${path.join(makeTempDir(), "missing.sock")}`,
+    CODEX_COMPANION_SPAWNED_INITIALIZE_TIMEOUT_MS: "10000"
+  });
+  const state = JSON.parse(fs.readFileSync(path.join(binDir, "fake-codex-state.json"), "utf8"));
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(job.status, "failed");
+  assert.equal(state.receivedTerm, true);
+  assert.equal(isProcessAlive(state.directPid), false);
+  assert.match(result.stderr, /hard wall-clock ceiling/i);
+});
+
+test("background review bounds Git during initial target selection", { skip: process.platform === "win32" }, () => {
+  const { cwd, bin, base, args, env } = backgroundReviewFixture();
+  writeExecutable(path.join(bin, "git"), `#!/bin/sh
+if [ "$1" = ls-files ] && [ ! -e "$0.started" ]; then
+  touch "$0.started"
+  exec sleep 3
+fi
+PATH="\${PATH#*:}" exec git "$@"
+`);
+  env.CODEX_TURN_HARD_CEILING_MS = "1000";
+  const result = run("node", [...args, "--base", base], { cwd, env });
+  assert.ok(fs.existsSync(path.join(bin, "git.started")));
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /hard wall-clock ceiling during git/i);
+  assert.ok(!fs.existsSync(path.join(bin, "fake-codex-state.json")));
+});
+
+test("background review counts initial Git time against the default 45 minutes", () => {
+  const { cwd, bin, base, args, env } = backgroundReviewFixture();
+  const clock = path.join(bin, "clock.cjs");
+  fs.writeFileSync(clock, `
+    const child = require("node:child_process");
+    const original = child.spawnSync;
+    const now = performance.now.bind(performance);
+    let offset = 0;
+    performance.now = () => now() + offset;
+    child.spawnSync = (command, args, options) => {
+      const result = original(command, args, options);
+      if (command === "git" && args[0] === "ls-files" && !offset) {
+        offset = 45 * 60 * 1000 + 1;
+      }
+      return result;
+    };
+    require("node:module").syncBuiltinESMExports();
+  `);
+  delete env.CODEX_TURN_HARD_CEILING_MS;
+  const result = run("node", ["--require", clock, ...args, "--base", base], { cwd, env });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /hard wall-clock ceiling/i);
+  assert.ok(!fs.existsSync(path.join(bin, "fake-codex-state.json")));
+});
+
+test("background review skips an untracked symlink to a blocking FIFO", { skip: process.platform === "win32" }, () => {
+  const { cwd, bin, args, env } = backgroundReviewFixture();
+  const fifo = path.join(bin, "fifo");
+  assert.equal(run("mkfifo", [fifo]).status, 0);
+  fs.symlinkSync(fifo, path.join(cwd, "untracked"));
+  env.CODEX_TURN_HARD_CEILING_MS = "5000";
+  const result = spawnSync(process.execPath, [...args, "--scope", "working-tree"], {
+    cwd, env, timeout: 12000, killSignal: "SIGKILL", encoding: "utf8"
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).result.verdict, "approve");
+  const state = JSON.parse(fs.readFileSync(path.join(bin, "fake-codex-state.json"), "utf8"));
+  assert.match(state.lastTurnStart.prompt, /skipped: symlink/);
 });

@@ -10,9 +10,13 @@ export function parseStructuredOutput(rawOutput, fallback = {}) {
     };
   }
 
+  // Only unwrap a single whole-message fence. Keep the original for diagnostics.
+  const fenced = typeof rawOutput === "string"
+    ? /^```(?:[ \t]*json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```$/i.exec(rawOutput.trim())
+    : null;
   try {
     return {
-      parsed: JSON.parse(rawOutput),
+      parsed: JSON.parse(fenced?.[1] ?? rawOutput),
       parseError: null,
       rawOutput,
       ...fallback
