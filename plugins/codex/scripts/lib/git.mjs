@@ -98,23 +98,25 @@ function reviewBaseRef(cwd, fullRef, short) {
 }
 
 export function detectDefaultBranch(cwd) {
-  const refExists = (ref) => git(cwd, ["show-ref", "--verify", "--quiet", ref]).status === 0;
+  const isCommitRef = (ref) =>
+    git(cwd, ["show-ref", "--verify", "--quiet", ref]).status === 0 &&
+    git(cwd, ["cat-file", "-e", `${ref}^{commit}`]).status === 0;
   const candidates = ["main", "master", "trunk"];
   const symbolic = git(cwd, ["symbolic-ref", "refs/remotes/origin/HEAD"]);
   if (symbolic.status === 0) {
     const remoteHead = symbolic.stdout.trim();
-    if (remoteHead.startsWith("refs/remotes/origin/") && refExists(remoteHead)) {
+    if (remoteHead.startsWith("refs/remotes/origin/") && isCommitRef(remoteHead)) {
       candidates.unshift(remoteHead.slice("refs/remotes/origin/".length));
     }
   }
 
   for (const candidate of candidates) {
     const localRef = `refs/heads/${candidate}`;
-    if (refExists(localRef)) {
+    if (isCommitRef(localRef)) {
       return reviewBaseRef(cwd, localRef, candidate);
     }
     const remoteRef = `refs/remotes/origin/${candidate}`;
-    if (refExists(remoteRef)) {
+    if (isCommitRef(remoteRef)) {
       return reviewBaseRef(cwd, remoteRef, `origin/${candidate}`);
     }
   }

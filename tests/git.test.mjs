@@ -63,6 +63,18 @@ test("auto review uses a verified origin/HEAD even without a matching local bran
   assert.equal(resolveReviewTarget(cwd).baseRef, "origin/stable");
 });
 
+test("auto review ignores origin/HEAD refs that do not point to a commit", () => {
+  const cwd = makeTempDir();
+  initGitRepo(cwd);
+  run("git", ["commit", "--allow-empty", "-m", "base"], { cwd });
+  const object = run("git", ["hash-object", "-w", "--stdin"], { cwd, input: "not a commit\n" });
+  assert.equal(object.status, 0);
+  run("git", ["update-ref", "refs/remotes/origin/opaque", object.stdout.trim()], { cwd });
+  run("git", ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/opaque"], { cwd });
+
+  assert.equal(resolveReviewTarget(cwd).baseRef, "main");
+});
+
 for (const candidate of ["stable", "main", "master", "trunk"]) {
   const stale = candidate !== "stable";
   const remote = `refs/remotes/origin/${candidate}`;
