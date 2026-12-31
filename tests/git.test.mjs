@@ -38,6 +38,83 @@ test("resolveReviewTarget falls back to branch diff when repo is clean", () => {
   assert.match(context.content, /Branch Diff/);
 });
 
+test("auto review ignores a dangling origin/HEAD and collects the diff against main", () => {
+  const cwd = makeTempDir();
+  initGitRepo(cwd);
+  run("git", ["commit", "--allow-empty", "-m", "base"], { cwd });
+  run("git", ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone"], { cwd });
+  run("git", ["checkout", "-b", "feature"], { cwd });
+  fs.writeFileSync(path.join(cwd, "app.js"), "const feature = true;\n");
+  run("git", ["add", "app.js"], { cwd });
+  run("git", ["commit", "-m", "feature"], { cwd });
+
+  const target = resolveReviewTarget(cwd);
+  assert.match(collectReviewContext(cwd, target).content, /const feature = true/);
+  assert.equal(target.baseRef, "main");
+});
+
+test("auto review uses a verified origin/HEAD even without a matching local branch", () => {
+  const cwd = makeTempDir();
+  initGitRepo(cwd);
+  run("git", ["commit", "--allow-empty", "-m", "base"], { cwd });
+  run("git", ["update-ref", "refs/remotes/origin/stable", "HEAD"], { cwd });
+  run("git", ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/stable"], { cwd });
+
+  assert.equal(resolveReviewTarget(cwd).baseRef, "origin/stable");
+});
+
+test("auto review ignores origin/HEAD refs that do not point to a commit", () => {
+  const cwd = makeTempDir();
+  initGitRepo(cwd);
+  run("git", ["commit", "--allow-empty", "-m", "base"], { cwd });
+  const object = run("git", ["hash-object", "-w", "--stdin"], { cwd, input: "not a commit\n" });
+  assert.equal(object.status, 0);
+  run("git", ["update-ref", "refs/remotes/origin/opaque", object.stdout.trim()], { cwd });
+  run("git", ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/opaque"], { cwd });
+
+  assert.equal(resolveReviewTarget(cwd).baseRef, "main");
+});
+
+for (const candidate of ["stable", "main", "master", "trunk"]) {
+  const stale = candidate !== "stable";
+  const remote = `refs/remotes/origin/${candidate}`;
+
+  function createFeatureRepo() {
+    const cwd = makeTempDir();
+    initGitRepo(cwd);
+    run("git", ["commit", "--allow-empty", "-m", "base"], { cwd });
+    if (stale) {
+      run("git", ["branch", "-m", "gone"], { cwd });
+    }
+    run("git", ["update-ref", remote, "HEAD"], { cwd });
+    run("git", ["symbolic-ref", "refs/remotes/origin/HEAD", stale ? "refs/remotes/origin/gone" : remote], { cwd });
+    run("git", ["checkout", "-b", "feature"], { cwd });
+    fs.writeFileSync(path.join(cwd, "app.js"), "const feature = true;\n");
+    run("git", ["add", "app.js"], { cwd });
+    run("git", ["commit", "-m", "feature"], { cwd });
+    return cwd;
+  }
+
+  test(`auto review retains the diff when a local branch shadows origin/${candidate}`, () => {
+    const cwd = createFeatureRepo();
+    run("git", ["branch", `origin/${candidate}`, "HEAD"], { cwd });
+
+    const target = resolveReviewTarget(cwd);
+    assert.match(collectReviewContext(cwd, target).content, /const feature = true/);
+    assert.equal(target.baseRef, remote);
+  });
+
+  test(`auto review retains the diff when a tag shadows the local ${candidate} branch`, () => {
+    const cwd = createFeatureRepo();
+    run("git", ["branch", candidate, remote], { cwd });
+    run("git", ["tag", candidate, "HEAD"], { cwd });
+
+    const target = resolveReviewTarget(cwd);
+    assert.match(collectReviewContext(cwd, target).content, /const feature = true/);
+    assert.equal(target.baseRef, `refs/heads/${candidate}`);
+  });
+}
+
 test("default branch names with special characters are passed to git literally", () => {
   const cwd = makeTempDir();
   const branchName = "main&branch-helper&x";
